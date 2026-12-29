@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Copycut video studio</title>
+<meta name="claude:search" content="An AI video editor. Add an inspiration video and your own clips, and it copies the editing style with cuts, zooms, color and animated text, then saves the video. A pretty lilac film studio.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;800&family=Caveat:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eee8ff;--card:#fff;--ink:#2b1a4a;--soft:#6d5c8c;--hot:#c02a86;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1d1233;--card:#2c1d49;--ink:#f4eeff;--soft:#bba9da;--hot:#ff7cc6;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#1d1233;--card:#2c1d49;--ink:#f4eeff;--soft:#bba9da;--hot:#ff7cc6;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.45 'Bricolage Grotesque',system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:24px 16px 48px}
+h1{font-size:clamp(40px,12vw,68px);line-height:.95;margin:0 0 8px;font-weight:800}
+p{color:var(--soft);margin:6px 0}
+label.drop{display:block;background:var(--card);margin:14px 0;padding:18px 14px;border-block:10px dashed var(--ink);border-radius:4px;cursor:pointer}
+label.drop b{display:block;font-size:20px}input[type=file]{margin-top:8px;max-width:100%;color:var(--soft)}
+textarea{width:100%;background:var(--card);color:var(--ink);border:2px solid var(--soft);border-radius:12px;padding:12px;font:inherit}
+button{font:800 18px 'Bricolage Grotesque',system-ui,sans-serif;background:var(--hot);color:var(--bg);border:0;border-radius:99px;padding:14px 22px;margin:10px 6px 0 0;cursor:pointer}
+button:disabled{opacity:.5}canvas#out{display:block;width:100%;max-height:70vh;object-fit:contain;margin-top:18px;background:#000;border-radius:14px}
+#status{font-weight:800;color:var(--ink);min-height:1.5em}[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Copycut studio</h1>
+<p>Show it an edit you love. It studies the style and cuts your clips to match, with animations it draws itself.</p>
+<p><label>Saved style <select id="saved"></select></label> <button id="del">Delete style</button></p>
+<label class="drop"><b>Your inspo</b>A video or screenshots saved to your device (links can’t be opened)<br><input id="inspo" type="file" accept="video/*,image/*" multiple></label>
+<label class="drop"><b>Your clips and photos</b>Add as many as you like<br><input id="mine" type="file" accept="video/*,image/*" multiple></label>
+<label class="drop"><b>Extra references</b>Photos or videos to pop up at the right moment. Name the files after what they show.<br><input id="extra" type="file" accept="video/*,image/*" multiple></label>
+<label class="drop"><b>Talking video clean-up</b><span><input type="checkbox" id="o_talk"> My first clip is me talking: cut pauses and repeats</span><br>Subtitle file (.srt), needed to find repeats and add captions<br><input id="srt" type="file" accept=".srt,.vtt,text/plain"></label>
+<p><label><input type="checkbox" id="o_cap" checked> Captions</label> <label><input type="checkbox" id="o_text" checked> Animated titles</label> <label><input type="checkbox" id="o_color" checked> Color theme</label> <label><input type="checkbox" id="o_zoom" checked> Zooms</label> <label><input type="checkbox" id="o_trans" checked> Transitions</label> <label><input type="checkbox" id="o_stick" checked> Sparkles and stickers</label> <label><input type="checkbox" id="o_frame" checked> Frames</label></p>
+<label class="drop"><b>Music (optional)</b><input id="music" type="file" accept="audio/*"></label>
+<textarea id="note" rows="3" placeholder="Anything you want? e.g. “soft and dreamy, 15 seconds, title says my week”"></textarea>
+<button id="make">Make my edit</button>
+<p id="status" role="status"></p>
+<canvas id="out" hidden></canvas>
+<div id="after" hidden>
+<p id="style"></p><div id="cuts"></div>
+<p><input id="cat" placeholder="Category, e.g. Vlog"> <input id="sname" placeholder="Style name"> <button id="keep">Save this style</button></p>
+<button id="replay">Play again</button><button id="save" hidden>Save video</button>
+<textarea id="change" rows="2" placeholder="Tell it what to change: faster cuts, more sparkles, pinker…"></textarea>
+<button id="redo">Change it</button>
+</div>
+</main><script>
+const $=id=>document.getElementById(id),say=t=>$('status').textContent=t;
+let sample,dl,clips=[],plan,sheets=[],pace='',blob,busy=false,ac,dest,music,ready=false;
+(async()=>{if(window.claude){sample=await claude.use('sample');dl=await claude.use('downloads')}ready=true})();
+const once=(el,ev)=>new Promise((res,rej)=>{const t=setTimeout(()=>rej(Error('A file took too long to load. Try an MP4 or JPG.')),12000);el.addEventListener(ev,()=>{clearTimeout(t);res()},{once:true});el.addEventListener('error',()=>{clearTimeout(t);rej(Error('One file can’t be read. Try an MP4 or JPG.'))},{once:true})});
+async function load(f){const url=URL.createObjectURL(f);
+ if(f.type.startsWith('image')){const el=new Image();el.src=url;await once(el,'load');return{el,img:true,d:4,w:el.naturalWidth,h:el.naturalHeight}}
+ const el=document.createElement('video');el.playsInline=true;el.preload='auto';el.muted=true;el.src=url;await once(el,'loadeddata');
+ return{el,d:isFinite(el.duration)?el.duration:10,w:el.videoWidth,h:el.videoHeight}}
+async function seek(c,t){if(c.img)return;t=Math.max(0,Math.min(t,c.d-.05));if(Math.abs(c.el.currentTime-t)<.01)return;const p=once(c.el,'seeked');c.el.currentTime=t;await p}
+function cover(x,c,W,H,z=1,dx=0){const s=Math.max(W/c.w,H/c.h)*z,w=c.w*s,h=c.h*s;x.drawImage(c.el,(W-w)/2+dx,(H-h)/2,w,h)}
+async function sheet(list,n,tag){const cv=document.createElement('canvas');cv.width=1200;const rows=Math.ceil(n/4);cv.height=rows*330;const x=cv.getContext('2d');
+ for(let i=0;i<n;i++){const k=n<list.length?Math.floor(i*list.length/n):i%list.length,c=list[k],same=Math.ceil(n/list.length),t=c.d*((Math.floor(i/list.length)+.5)/same);
+  await seek(c,t);const px=(i%4)*300,py=Math.floor(i/4)*330;x.save();x.beginPath();x.rect(px,py,300,330);x.clip();x.translate(px,py);
+  const s=Math.min(300/c.w,300/c.h);x.drawImage(c.el,(300-c.w*s)/2,(300-c.h*s)/2,c.w*s,c.h*s);x.fillStyle='#fff';x.font='bold 18px sans-serif';
+  x.fillText(`${tag} ${k} @ ${c.img?'photo':t.toFixed(1)+'s'}`,8,322);x.restore()}
+ return new Promise(r=>cv.toBlob(r,'image/jpeg',.85))}
+async function measure(c){if(c.img)return'still image';const cv=document.createElement('canvas');cv.width=cv.height=16;const x=cv.getContext('2d',{willReadFrequently:true});
+ const span=Math.min(c.d,30),step=Math.max(.25,span/80);let prev,cuts=0;
+ for(let t=0;t<span;t+=step){await seek(c,t);x.drawImage(c.el,0,0,16,16);const d=x.getImageData(0,0,16,16).data;
+  if(prev){let s=0;for(let i=0;i<d.length;i+=4)s+=Math.abs(d[i]-prev[i])+Math.abs(d[i+1]-prev[i+1])+Math.abs(d[i+2]-prev[i+2]);if(s/768>35)cuts++}prev=d}
+ return`about ${cuts} cuts in ${span.toFixed(0)}s, average shot ${(span/(cuts+1)).toFixed(1)}s`}
+const on=k=>$('o_'+k).checked;
+let subs=[],segs=[],talk=false,drops=[],places=[];
+const getStyles=()=>{try{return JSON.parse(localStorage.getItem('styles'))||[]}catch(e){return[]}};
+function putStyles(a){try{localStorage.setItem('styles',JSON.stringify(a))}catch(e){say('This browser can’t save styles.')}listStyles()}
+function listStyles(){const s=$('saved'),a=getStyles();s.replaceChildren(new Option('None, use my inspo',''));[...new Set(a.map(v=>v.cat))].forEach(cat=>{const g=document.createElement('optgroup');g.label=cat;a.forEach((v,i)=>v.cat===cat&&g.append(new Option(v.name,i)));s.append(g)})}
+listStyles();
+$('keep').onclick=()=>{if(!plan)return;const{style,accent,font,particles,frame}=plan;putStyles([...getStyles(),{cat:$('cat').value.trim()||'Other',name:$('sname').value.trim()||'My style',look:{style,accent,font,particles,frame,pace,shots:plan.shots.slice(0,5).map(({zoom,transition,brightness,contrast,saturate,sepia,textAnim,textPos})=>({zoom,transition,brightness,contrast,saturate,sepia,textAnim,textPos}))}}]);say('Style saved on this device.')};
+$('del').onclick=()=>{if($('saved').value==='')return say('Pick a saved style first.');const a=getStyles();a.splice(+$('saved').value,1);putStyles(a)};
+const secs=s=>s.trim().split(/\s/)[0].replace(',','.').split(':').reduce((a,v)=>a*60+ +v,0);
+const parseSubs=t=>t.replace(/\r/g,'').split(/\n\s*\n/).map(b=>{const l=b.split('\n'),i=l.findIndex(v=>v.includes('-->'));if(i<0)return;const[a,z]=l[i].split('-->');return{a:secs(a),z:secs(z),text:l.slice(i+1).join(' ').replace(/<[^>]*>/g,'')}}).filter(Boolean);
+async function speech(f){const buf=await ac.decodeAudioData(await f.arrayBuffer()),d=buf.getChannelData(0),n=Math.floor(buf.sampleRate*.05),v=[];
+ for(let i=0;i+n<=d.length;i+=n){let s=0;for(let j=i;j<i+n;j+=8)s+=d[j]*d[j];v.push(Math.sqrt(s*8/n))}
+ const th=Math.max(.008,[...v].sort((a,b)=>a-b)[v.length*.95|0]*.12),out=[];
+ v.forEach((r,i)=>{if(r<th)return;const t=i*.05,l=out[out.length-1];if(l&&t-l.z<.5)l.z=t+.05;else out.push({a:t,z:t+.05,text:''})});
+ return out.map(s=>({a:Math.max(0,s.a-.1),z:s.z+.15,text:''}))}
+function build(){const gone=new Set(drops.filter(d=>!d.back).map(d=>d.id));plan.shots=segs.map((g,i)=>({g,i})).filter(o=>!gone.has(o.i)).map(({g,i},n)=>{const p=places.find(p=>p.line===i);return{clip:0,start:g.a,dur:g.z-g.a,cap:g.text,zoom:n%2?'in':'none',transition:'cut',over:p&&p.clip,text:p&&p.title||'',textAnim:'pop',textPos:'top',...(plan.look||{})}})}
+function review(){$('cuts').replaceChildren(...(talk?drops:[]).map(d=>{const l=document.createElement('label'),c=document.createElement('input');l.style.display='block';c.type='checkbox';c.checked=d.back;c.onchange=()=>{d.back=c.checked;build();say('Press Play again to see it.')};l.append(c,` Put back: “${segs[d.id].text}” (${d.why})`);return l}))}
+async function askTalk(extra){const names=clips.map((c,i)=>i&&`${i}: ${c.name}`).filter(Boolean).join('; ');
+ const r=await sample.json(`You edit a talking video. Image(s): inspiration style if given, then footage frames labelled by clip number. Numbered spoken lines:\n${segs.map((s,i)=>i+' '+(s.text||'(no transcript)')).join('\n')}\nOnly where a transcript exists, list lines to cut: stutters, false starts, retakes, repeated points (keep the best take). Place extra clips (${names||'none'}) on the line where they fit. Saved style: ${savedLook()}. User wishes: ${$('note').value||'none'}. ${extra}\nReply only JSON: {"style":"2 sentences","accent":"#hex","font":"sans|serif|hand","particles":"none|sparkles|hearts|confetti|snow","frame":"none|bars|polaroid","look":{"brightness":1,"contrast":1,"saturate":1,"sepia":0},"drop":[{"id":0,"why":""}],"place":[{"line":0,"clip":1,"title":""}]}`,{images:sheets,cache:false});
+ drops=(r.drop||[]).filter(d=>segs[d.id]&&segs[d.id].text);places=r.place||[];plan=r;build();if(!plan.shots.length)throw Error('Everything was cut. Try again.');$('style').textContent=r.style||''}
+const savedLook=()=>$('saved').value===''?'none':JSON.stringify((getStyles()[$('saved').value]||{}).look);
+async function ask(extra){if(talk){await askTalk(extra);review();return}
+ $('cuts').replaceChildren();extra+=' Saved style to follow (if not none): '+savedLook()+'. Clip names: '+clips.map((c,i)=>i+' '+c.name+(c.extra?' (extra reference)':'')).join('; ');
+ const info=clips.map((c,i)=>`clip ${i}: ${c.img?'photo':'video '+c.d.toFixed(1)+'s'}`).join('; ');
+ const prompt=`You are an expert short-video editor. Image 1 shows frames from the INSPIRATION: copy its style (color grade, pacing, text, motion, mood), never its content. Image 2 shows frames from the user's FOOTAGE, labelled with clip number and time. Look at what happens in them and choose the best moments, strong opening first.
+Measured inspiration pacing: ${pace}. Footage: ${info}.
+User wishes: ${$('note').value||'none'}. ${extra}
+Reply with only JSON: {"style":"2 friendly sentences on the style you saw and what you did","accent":"#hex","font":"sans|serif|hand","particles":"none|sparkles|hearts|confetti|snow","frame":"none|bars|polaroid","shots":[{"clip":0,"start":0,"dur":1.5,"zoom":"in|out|pan|none","transition":"cut|flash|fade|slide|pop","brightness":1,"contrast":1,"saturate":1,"sepia":0,"text":"short or empty","textAnim":"pop|type|rise|wave","textPos":"top|middle|bottom"}]}. 3 to 20 shots, total under 40s. Write text in the language of the user's wishes.`;
+ const r=await sample.json(prompt,{images:sheets,modelTier:'default',cache:false});
+ if(!r||!Array.isArray(r.shots)||!r.shots.length)throw Error('The plan came back empty. Press the button again.');
+ r.shots=r.shots.slice(0,20);plan=r;$('style').textContent=r.style||''}
+const num=(v,d,a,b)=>Math.min(b,Math.max(a,isFinite(+v)?+v:d));
+function overlay(x,W,H,s,t,T){const a=/^#[0-9a-f]{6}$/i.test(plan.accent)?plan.accent:'#ff7cc6';
+ const g=on('stick')&&{sparkles:'✦',hearts:'♥',confetti:'▮',snow:'●'}[plan.particles];
+ if(g){x.fillStyle=plan.particles==='snow'?'#fff':a;x.textAlign='center';for(let i=0;i<22;i++){const p=(i*.137+T*(.05+i%4*.02))%1;x.globalAlpha=.75*Math.abs(Math.sin(T*2+i));x.font=(14+i%5*8)+'px serif';x.fillText(g,(i*97.3%1*W+i*31)%W+Math.sin(T+i)*20,plan.particles==='snow'||plan.particles==='confetti'?p*H:(1-p)*H)}x.globalAlpha=1}
+ if(on('frame')&&plan.frame==='bars'){x.fillStyle='#000';x.fillRect(0,0,W,H*.08);x.fillRect(0,H*.92,W,H*.08)}
+ if(on('frame')&&plan.frame==='polaroid'){x.fillStyle='#fff';x.fillRect(0,0,W,24);x.fillRect(0,0,24,H);x.fillRect(W-24,0,24,H);x.fillRect(0,H-110,W,110)}
+ if(on('cap')&&s.cap){x.save();x.font=`800 ${W*.05|0}px sans-serif`;x.textAlign='center';x.lineWidth=W*.012;x.strokeStyle='#000';x.fillStyle='#fff';const rows=[''];s.cap.split(' ').forEach(w=>{const i=rows.length-1;if(rows[i]&&x.measureText(rows[i]+w).width>W*.82)rows.push(w+' ');else rows[i]+=w+' '});rows.forEach((r,i)=>{const y=H*.84-(rows.length-1-i)*W*.065;x.strokeText(r,W/2,y);x.fillText(r,W/2,y)});x.restore()}
+ let txt=on('text')?String(s.text||''):'';if(!txt)return;const k=Math.min(1,t/.35),an=s.textAnim;
+ if(an==='type')txt=txt.slice(0,Math.ceil(t*18));
+ const size=Math.round(W*.09),fam={serif:'Georgia,serif',hand:'Caveat,cursive'}[plan.font]||"'Bricolage Grotesque',sans-serif";
+ x.save();x.font=`800 ${size}px ${fam}`;x.textAlign='center';x.direction=/[\u0600-\u06ff]/.test(txt)?'rtl':'ltr';
+ const y=H*({top:.18,middle:.5}[s.textPos]||.8);x.translate(W/2,y+(an==='rise'?(1-k)*80:an==='wave'?Math.sin(T*5)*10:0));
+ if(an==='pop'){const z=k+Math.sin(k*Math.PI)*.25;x.scale(z,z)}if(an==='rise')x.globalAlpha=k;
+ x.lineWidth=size*.16;x.lineJoin='round';x.strokeStyle=a;x.fillStyle='#fff';x.strokeText(txt,0,0,W*.88);x.fillText(txt,0,0,W*.88);x.restore()}
+async function play(){
+ const cv=$('out'),x=cv.getContext('2d');cv.hidden=false;const tall=clips[0].h>=clips[0].w,W=cv.width=tall?720:1280,H=cv.height=tall?1280:720;
+ cv.scrollIntoView({behavior:'smooth'});let rec,parts=[];blob=null;$('save').hidden=true;
+ if(window.MediaRecorder&&cv.captureStream){const st=cv.captureStream(30);if(dest)dest.stream.getAudioTracks().forEach(t=>st.addTrack(t));
+  const type=['video/mp4','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));rec=new MediaRecorder(st,{mimeType:type,videoBitsPerSecond:6e6});rec.ondataavailable=e=>parts.push(e.data)}
+ if(music){music.currentTime=0;music.play().catch(()=>{})}
+ let T=0,started=false;const snap=document.createElement('canvas');snap.width=W;snap.height=H;
+ for(const s of plan.shots){const c=clips[num(s.clip,0,0,clips.length-1)|0],dur=num(s.dur,1.5,.3,talk?600:8),o=talk&&s.over>0?clips[s.over]:null;if(o&&!o.img){await seek(o,0);o.el.muted=true;o.el.play().catch(()=>{})}
+  if(rec&&started)rec.pause();snap.getContext('2d').drawImage(cv,0,0);
+  await seek(c,num(s.start,0,0,Math.max(0,c.d-dur)));if(!c.img){c.el.muted=!!music&&!talk;if(music)music.volume=talk?.15:1;await c.el.play().catch(()=>{c.el.muted=true;return c.el.play()})}
+  if(rec){started?rec.resume():rec.start();}const first=!started;started=true;
+  const t0=performance.now();
+  await new Promise(done=>{const frame=now=>{const t=(now-t0)/1000,p=Math.min(1,t/dur),k=Math.min(1,t/.25),tr=on('trans')?s.transition:'cut';
+    const z=!on('zoom')?1:s.zoom==='in'?1+p*.18:s.zoom==='out'?1.18-p*.18:s.zoom==='pan'?1.15:1;
+    x.save();x.fillStyle='#000';x.fillRect(0,0,W,H);
+    if(!first&&(tr==='fade'||tr==='slide')){x.drawImage(snap,0,0);if(tr==='fade')x.globalAlpha=k;else x.translate((1-k)*W,0)}
+    if(on('color'))x.filter=`brightness(${num(s.brightness,1,.5,1.6)}) contrast(${num(s.contrast,1,.5,1.6)}) saturate(${num(s.saturate,1,0,2)}) sepia(${num(s.sepia,0,0,1)})`;
+    cover(x,c,W,H,z*(tr==='pop'?1+(1-k)*.25:1),s.zoom==='pan'&&on('zoom')?(p-.5)*W*.1:0);x.restore();
+    if(o){const b=W*.6,h=Math.min(H*.45,b*o.h/o.w),bw=h*o.w/o.h;x.fillStyle='#fff';x.fillRect((W-bw)/2-10,H*.12-10,bw+20,h+20);x.drawImage(o.el,(W-bw)/2,H*.12,bw,h)}
+    if(tr==='flash'&&!first){x.fillStyle=`rgba(255,255,255,${1-k})`;x.fillRect(0,0,W,H)}
+    overlay(x,W,H,s,t,T+t);p<1?requestAnimationFrame(frame):done()};requestAnimationFrame(frame)});
+  T+=dur;if(!c.img)c.el.pause();if(o&&!o.img)o.el.pause()}
+ if(music)music.pause();
+ if(rec){await new Promise(r=>{rec.onstop=r;rec.stop()});blob=new Blob(parts,{type:rec.mimeType});$('save').hidden=!dl}}
+async function run(fn){if(busy)return;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);
+ try{await fn();say('Done. Watch it, then tell me what to change.');$('after').hidden=false}
+ catch(e){say(e.code==='rate_limited'?'You’ve hit a usage limit. Try again later.':e.code==='not_granted'?'Claude wasn’t allowed, so it can’t plan the edit. Reload and allow it.':e.message||'Something went wrong. Try again.')}
+ busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false)}
+function audio(){if(!ac){try{ac=new AudioContext();dest=ac.createMediaStreamDestination()}catch(e){return}}ac.resume()}
+function wire(el){if(!ac)return;const s=ac.createMediaElementSource(el);s.connect(dest);s.connect(ac.destination)}
+$('make').onclick=()=>{const i=[...$('inspo').files],m=[...$('mine').files],mu=$('music').files[0];
+ const saved=$('saved').value!=='',ex=[...$('extra').files].slice(0,6),sf=$('srt').files[0];
+ if((!i.length&&!saved)||!m.length)return say('Add inspo or pick a saved style, and add at least one clip.');
+ if(!sample)return say(ready?'The AI isn’t available in this view. Open the published page while signed in to Claude.':'Still connecting. Try again in a moment.');
+ audio();run(async()=>{say('Watching your inspo…');const ins=await Promise.all(i.slice(0,6).map(load));pace=ins[0]?await measure(ins[0]):'see saved style';
+  say('Looking through your clips…');const files=[...m.slice(0,12),...ex];clips=await Promise.all(files.map(load));clips.forEach((c,n)=>{c.name=files[n].name;c.extra=n>=files.length-ex.length});
+  talk=on('talk');if(talk){if(clips[0].img)throw Error('For clean-up, the first clip must be a video.');say('Listening for pauses…');subs=sf?parseSubs(await sf.text()):[];segs=subs.length?subs:await speech(files[0]);if(!segs.length)throw Error('No speech found. Check the video has sound.')}
+  music=null;if(mu){music=new Audio(URL.createObjectURL(mu));wire(music)}clips.forEach(c=>c.img||wire(c.el));
+  const lim=await sample.limits();if(!lim.images)throw Error('This view can’t send pictures to the AI.');
+  sheets=[...(ins.length?[await sheet(ins,12,'inspo')]:[]),await sheet(clips,Math.max(16,clips.length),'clip')];
+  if(lim.images.maxCount<sheets.length)throw Error('This view only allows one picture, so it can’t compare your videos.');
+  say('Planning the edit. This can take a minute…');await ask('');say('Editing and animating. Keep this tab open.');await play()})};
+$('replay').onclick=()=>{audio();run(play)};
+$('redo').onclick=()=>{audio();run(async()=>{say('Reworking your edit…');await ask(`Current plan: ${JSON.stringify(plan)}. Change requested: ${$('change').value}`);say('Editing…');await play()})};
+$('save').onclick=()=>dl.save({filename:'my-edit.'+(blob.type.includes('mp4')?'mp4':'webm'),data:blob}).catch(()=>say('The video wasn’t saved. Press Save video to try again.'));
+</script></body></html>
